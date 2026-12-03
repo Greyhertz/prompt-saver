@@ -12,26 +12,26 @@ type TimingConfig = {
   reapplyDelay: number;
 };
 
-const DEFAULT_TIMING: TimingConfig = { 
-  initDelay: 1000, 
-  chipPoll: 250, 
-  afterChip: 400, 
-  reapplyDelay: 2000 
+const DEFAULT_TIMING: TimingConfig = {
+  initDelay: 1000,
+  chipPoll: 250,
+  afterChip: 400,
+  reapplyDelay: 2000,
 };
 
 /**
- * Keeps an eye on the page URL. If the user switches to a different 
- * chat or opens a new one, this stops the old session and starts 
+ * Keeps an eye on the page URL. If the user switches to a different
+ * chat or opens a new one, this stops the old session and starts
  * a fresh tracking session for the new chat.
  */
 export function startEngine(
   adapter: ChatAdapter,
   setStatus: (s: Status) => void,
-) {
+): () => void {
   let currentKey = adapter.draftKey();
   let stopSession = runSession(adapter, setStatus);
 
-  setInterval(() => {
+  const watcher = setInterval(() => {
     const key = adapter.draftKey();
     if (key === currentKey) return;
     console.log("🚀 Session started:", key, location.href);
@@ -39,12 +39,18 @@ export function startEngine(
     stopSession();
     stopSession = runSession(adapter, setStatus);
   }, 150);
+
+  // Stops the chat watcher AND the current session (listeners, timers)
+  return () => {
+    clearInterval(watcher);
+    stopSession();
+  };
 }
 
 /**
- * Runs the core logic for a single chat conversation. 
- * It listens to user typing and file uploads, auto-saves drafts, 
- * restores text and files if you reload, and figures out when 
+ * Runs the core logic for a single chat conversation.
+ * It listens to user typing and file uploads, auto-saves drafts,
+ * restores text and files if you reload, and figures out when
  * you've hit send so it can clean up after itself.
  */
 function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
@@ -59,18 +65,18 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
     browser.runtime.sendMessage({ type, key, payload });
 
   // ---------- state ----------
-  let current: SavedFile[] = []; 
-  let draftText = ""; 
+  let current: SavedFile[] = [];
+  let draftText = "";
   let draftFiles: SavedFile[] = [];
   let timer: ReturnType<typeof setTimeout>;
   let pendingText: string | null = null;
   let lastText = "";
   let restoringText = false;
   let restoreDone = false;
-  let protectUntil = 0; 
-  let userActed = false; 
-  let lastSendish = 0; 
-  let lastNavish = 0; 
+  let protectUntil = 0;
+  let userActed = false;
+  let lastSendish = 0;
+  let lastNavish = 0;
   let rerestores = 0;
   let busy = 0;
   let zeroTicks = 0;
@@ -96,8 +102,8 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
   // ---------- helpers ----------
 
   /**
-   * Waits until the file attachment chips stop changing on the screen. 
-   * This prevents the extension from trying to do too many things 
+   * Waits until the file attachment chips stop changing on the screen.
+   * This prevents the extension from trying to do too many things
    * before the web page is actually finished rendering the files.
    */
   async function settleChips(quiet = 1200, max = 10000) {
@@ -116,8 +122,8 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
   }
 
   /**
-   * Puts a saved file or pasted text back into the chat box. 
-   * It asks the site's specific adapter to attach the file, 
+   * Puts a saved file or pasted text back into the chat box.
+   * It asks the site's specific adapter to attach the file,
    * and then waits to make sure the visual chip actually shows up.
    */
   async function attachFile(el: HTMLElement, f: SavedFile) {
@@ -139,7 +145,11 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
       dt.setData("text/plain", f.pastedText ?? "");
       el.focus();
       el.dispatchEvent(
-        new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+        new ClipboardEvent("paste", {
+          clipboardData: dt,
+          bubbles: true,
+          cancelable: true,
+        }),
       );
       const ok = await waitForChip();
       if (!ok && !dead) console.warn(`❌ No chip appeared for: ${f.name}`);
@@ -147,14 +157,14 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
     }
 
     const ok = adapter.attachFile(el, await savedToFile(f), waitForChip);
-    if (ok) console.log(`✅ Restored: ${f.name}`);
+    if (await ok) console.log(`✅ Restored: ${f.name}`);
     else if (!dead) console.warn(`❌ No chip appeared for: ${f.name}`);
     return ok;
   }
 
   /**
-   * Loops through all the files we have saved in storage 
-   * and replays them one by one to put them back into the chat. 
+   * Loops through all the files we have saved in storage
+   * and replays them one by one to put them back into the chat.
    * It does this safely without deleting the backup copy.
    */
   async function restoreFiles(el: HTMLElement) {
@@ -172,8 +182,8 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
   }
 
   /**
-   * Checks if the chat box is empty. If it is, 
-   * and we have saved text waiting in storage, it drops 
+   * Checks if the chat box is empty. If it is,
+   * and we have saved text waiting in storage, it drops
    * that text back into the box.
    */
   function applyText() {
@@ -182,16 +192,21 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
       restoringText = true;
       adapter.setText(draftText);
       restoringText = false;
-      lastText = draftText;
-      console.log("♻️ Text restored");
+      const after = adapter.getText();
+      if (after.trim() !== "") {
+        lastText = after;
+        console.log("♻️ Text restored");
+      } else {
+        console.warn("⚠️ setText left editor empty, will retry");
+      }
     }
   }
 
   // ---------- track REAL user actions (synthetic events are ignored) ----------
 
   /**
-   * Listens for genuine mouse clicks on the page. 
-   * It ignores fake events triggered by scripts and figures out 
+   * Listens for genuine mouse clicks on the page.
+   * It ignores fake events triggered by scripts and figures out
    * if the user clicked a navigation button or the actual "Send" button.
    */
   document.addEventListener(
@@ -200,17 +215,17 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
       if (!e.isTrusted) return;
       userActed = true;
       const t = e.target as Element | null;
-      if (t?.closest?.(adapter.removeSelector)) return; 
+      if (t?.closest?.(adapter.removeSelector)) return;
       const ctl = t?.closest?.("button, a, [role='button']");
       if (ctl && adapter.isSendControl(ctl)) lastSendish = Date.now();
-      else lastNavish = Date.now(); 
+      else lastNavish = Date.now();
     },
     opts,
   );
 
   /**
-   * Catches keyboard typing, specifically looking out for 
-   * when the user hits the Enter key inside the prompt box 
+   * Catches keyboard typing, specifically looking out for
+   * when the user hits the Enter key inside the prompt box
    * to submit a message.
    */
   document.addEventListener(
@@ -228,8 +243,8 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
   // ---------- SAVE TEXT ----------
 
   /**
-   * Waits a moment after you stop typing before saving your text 
-   * so it doesn't spam the storage on every single keystroke. 
+   * Waits a moment after you stop typing before saving your text
+   * so it doesn't spam the storage on every single keystroke.
    * Updates the UI status badge to show "Saving..." or "Saved".
    */
   const scheduleSave = (text: string) => {
@@ -245,6 +260,18 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
       if (!dead) setStatus("saved");
     }, 800);
   };
+
+  window.addEventListener(
+    "pagehide",
+    () => {
+      if (dead || pendingText === null) return;
+      clearTimeout(timer);
+      const t = pendingText;
+      pendingText = null;
+      send("SAVE_TEXT", { text: t });
+    },
+    { signal: ac.signal },
+  );
 
   document.addEventListener(
     "input",
@@ -263,8 +290,8 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
   // ---------- CAPTURE (real user actions only) ----------
 
   /**
-   * Catches files when you select them via file picker, paste them, 
-   * or drag-and-drop them. It packages them up and queues 
+   * Catches files when you select them via file picker, paste them,
+   * or drag-and-drop them. It packages them up and queues
    * them to be saved safely.
    */
   const capture = (
@@ -277,7 +304,8 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
     userActed = true;
     enqueue(async () => {
       if (expectChip) {
-        const end = Date.now() + 10000;
+        const end = Date.now() + 20000;
+
         while (
           !dead &&
           Date.now() < end &&
@@ -342,7 +370,7 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
         t.type === "file" &&
         t.files?.length
       ) {
-        capture(Array.from(t.files), "", "file input");
+        capture(Array.from(t.files), "", "file input", undefined, true);
       }
     },
     opts,
@@ -367,14 +395,14 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
       const box = adapter.getInput();
       if (lt && box && !files.length && text.length >= lt.threshold) {
         e.preventDefault();
-        e.stopImmediatePropagation(); 
+        e.stopImmediatePropagation();
         const file = new File([text], `pasted-text-${Date.now()}.txt`, {
           type: "text/plain",
         });
         const dt = new DataTransfer();
         dt.items.add(file);
         box.focus();
-       
+
         box.dispatchEvent(
           new ClipboardEvent("paste", {
             clipboardData: dt,
@@ -382,7 +410,7 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
             cancelable: true,
           }),
         );
-        capture([file], "", "long paste", text, true); 
+        capture([file], "", "long paste", text, true);
         return;
       }
 
@@ -397,7 +425,7 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
     (e) => {
       if (!e.isTrusted) return;
       const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length) capture(files, "", "drop");
+      if (files.length) capture(files, "", "drop", undefined, true);
     },
     opts,
   );
@@ -405,7 +433,7 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
   // ---------- REMOVE ONE (real clicks only) ----------
 
   /**
-   * Watches for when you click the "X" button on an attached file chip. 
+   * Watches for when you click the "X" button on an attached file chip.
    * When clicked, it removes that file from our saved list and updates storage.
    */
   document.addEventListener(
@@ -444,33 +472,64 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
   // ---------- WATCHDOG + SEND DETECTION ----------
 
   /**
-   * A background loop running in the background of the session. 
-   * It checks if you've sent a message (by noticing if the text box 
-   * or files disappear shortly after you hit send) so it can clear out 
+   * A background loop running in the background of the session.
+   * It checks if you've sent a message (by noticing if the text box
+   * or files disappear shortly after you hit send) so it can clear out
    * the old draft and prevent it from popping back up on reload.
    */
   const tick = setInterval(() => {
     if (dead || adapter.draftKey() !== key) return;
-    if (adapter.pollsText) {
-      const cur = adapter.getText();
-      if (userActed && cur !== lastText && !restoringText) scheduleSave(cur);
-    }
     if (!restoreDone || busy > 0) {
       zeroTicks = 0;
       return;
     }
+
     const now = Date.now();
+    const recentSend = (ms: number) => now - lastSendish < ms;
+    const box = adapter.getInput();
+
+    if (!box) {
+      clearTimeout(timer);
+      if (recentSend(5000)) {
+        pendingText = null;
+        if (lastText.trim() !== "" || current.length > 0) {
+          lastText = "";
+          draftText = "";
+          current = [];
+          draftFiles = [];
+          send("SAVE_TEXT", { text: "" });
+          send("SET_FILES", { files: [] });
+          setStatus("saved");
+          console.log("🗑️ Draft cleared (box closed after Post/Comment)");
+        }
+      } else {
+        // Navigating away or closing without posting: flush pending typing, never wipe!
+        if (pendingText !== null) {
+          const t = pendingText;
+          pendingText = null;
+          send("SAVE_TEXT", { text: t });
+          setStatus("saved");
+        }
+        lastText = "";
+      }
+      return;
+    }
+
+    if (adapter.pollsText) {
+      const cur = adapter.getText();
+      if (userActed && cur !== lastText && !restoringText) scheduleSave(cur);
+    }
+
     const chips = adapter.chipCount();
     const cur = adapter.getText();
     if (
       userActed &&
       cur !== lastText &&
       !restoringText &&
-      (cur.trim() || userActed)
+      (cur.trim() !== "" || lastText.trim() !== "")
     ) {
       scheduleSave(cur);
     }
-
     if (now < protectUntil && !userActed) {
       if (rerestores < 3) {
         if (draftFiles.length && chips === 0) {
@@ -492,8 +551,6 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
       return;
     }
 
-    const recentSend = (ms: number) => now - lastSendish < ms;
-
     if (now - lastNavish < 3000) {
       zeroTicks = 0;
       return;
@@ -508,6 +565,22 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
         console.log("🗑️ Files cleared (chips gone after a send action)");
       }
     } else zeroTicks = 0;
+
+    if (
+      adapter.readAttachedFiles &&
+      chips > current.length &&
+      !recentSend(5000)
+    ) {
+      enqueue(async () => {
+        if (dead || adapter.chipCount() <= current.length) return;
+        const files = await adapter.readAttachedFiles!();
+        if (!files.length || dead) return;
+        current = await Promise.all(files.map(fileToSaved));
+        draftFiles = current;
+        await persist();
+        console.log("📁 Saved", current.length, "file(s) from DOM preview");
+      });
+    }
 
     if (
       lastText.trim() !== "" &&
@@ -527,8 +600,8 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
   // ---------- RESTORE ----------
 
   /**
-   * Runs when you first load or switch a chat. It fetches your saved 
-   * text and files from storage and drops them back into the page 
+   * Runs when you first load or switch a chat. It fetches your saved
+   * text and files from storage and drops them back into the page
    * once the page is fully loaded and ready.
    */
   const waitForInput = async () => {
@@ -545,14 +618,17 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
       const draft = await send("GET_DRAFT");
       draftText = draft?.text ?? "";
       draftFiles = draft?.files ?? [];
+      console.log("📦 [Prompt Saver] Loaded draft on reload:", {
+  textLen: draftText.length,
+  filesCount: draftFiles.length,
+});
       if (!draftText.trim() && draftFiles.length === 0) return;
 
       const el = await waitForInput();
       if (!el || dead) return;
-      await sleep(timing.initDelay); 
+      await sleep(timing.initDelay);
 
-      if (adapter.chipCount() > 0)
-        await sleep(timing.initDelay);
+      if (adapter.chipCount() > 0) await sleep(timing.initDelay);
 
       if (adapter.chipCount() > 0) {
         console.warn("⚠️ Page already has chips, skipping file restore");
@@ -570,12 +646,11 @@ function runSession(adapter: ChatAdapter, setStatus: (s: Status) => void) {
       protectUntil = Date.now() + 15000;
     }
   });
-
   // ---------- stop ----------
 
   /**
-   * Cleans everything up when the session ends or you navigate away. 
-   * If you just sent a message, it wipes the saved draft so it doesn't 
+   * Cleans everything up when the session ends or you navigate away.
+   * If you just sent a message, it wipes the saved draft so it doesn't
    * stick around. Otherwise, it makes sure your final typing is saved.
    */
   return () => {

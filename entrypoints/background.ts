@@ -14,6 +14,7 @@ export default defineBackground(() => {
 
     switch (message.type) {
       case "SAVE_TEXT":
+        console.log("💾 [Background] Saving text to key:", `${key}:text`);
         enqueue(() => saveValue(`${key}:text`, message.payload.text));
         return;
 
